@@ -25,6 +25,9 @@ class AnnType(Enum):
     ellipse = auto()
     bbox = auto()
     label = auto()
+    points = auto()
+    polyline = auto()
+    skeleton = auto()
 
 
 @dataclass
@@ -310,13 +313,78 @@ def test_shapes_named_dicom_tag_are_not_spacing_metadata(adapter, tmp_path):
 
 
 @pytest.mark.parametrize("name", ["OtherTag", "dicomtag", "DICOMTag"])
-def test_other_tags_are_still_rejected_with_pixel_spacing(adapter, tmp_path, name):
-    with pytest.raises(FormatError, match="unsupported annotation label"):
-        adapter.export_items(
-            [Item("a", [Ann(AnnType.label, attributes={"PixelSpacing": "0.3\\0.25"})])],
-            [name],
-            tmp_path,
-        )
+def test_other_tags_do_not_supply_pixel_spacing(adapter, tmp_path, name):
+    adapter.export_items(
+        [
+            Item(
+                "a",
+                [
+                    Ann(AnnType.mask, image=np.ones((5, 7), bool)),
+                    Ann(AnnType.label, 1, attributes={"PixelSpacing": "0.3\\0.25"}),
+                ],
+            )
+        ],
+        ["organ", name],
+        tmp_path,
+    )
+    header, packed = read_mask(tmp_path / "a.mask.hdr")
+    assert header.spacing_xyz == (1, 1, 1)
+    assert header.bit_names == {0: "organ"}
+    assert packed.all()
+
+
+@pytest.mark.parametrize(
+    "kind", [AnnType.label, AnnType.points, AnnType.polyline, AnnType.skeleton]
+)
+@pytest.mark.parametrize("save_images", [False, True])
+def test_unsupported_annotations_are_ignored(adapter, tmp_path, kind, save_images):
+    ignored = Ann(kind, 1)
+    items = [
+        Item(
+            "a",
+            [
+                Ann(AnnType.mask, image=np.ones((5, 7), bool)),
+                ignored,
+                Ann(AnnType.bbox, points=[0, 0, 2, 2]),
+                Ann(AnnType.label, 2, attributes={"PixelSpacing": "0.3\\0.25"}),
+            ],
+        ),
+        Item("b", [ignored]),
+    ]
+    adapter.export_items(
+        items, ["organ", "ignored", "DicomTag"], tmp_path, save_images=save_images
+    )
+    header, packed = read_mask(tmp_path / "a.mask.hdr")
+    assert header.bit_names == {0: "organ"}
+    assert header.spacing_xyz == (0.25, 0.3, 1)
+    assert packed.all()
+    assert (tmp_path / "a.bb").read_text() == "0 0 0 2 2 1 organ\n"
+    assert not read_mask(tmp_path / "b.mask.hdr")[1].any()
+    assert (tmp_path / "b.bb").read_bytes() == b""
+    records, labels = read_records(tmp_path)
+    recovered = {item.id: item for item in adapter.build_dataset(records, labels)}
+    assert set(recovered) == {"a", "b"}
+    assert {ann.type for ann in recovered["a"].annotations} == {
+        AnnType.mask,
+        AnnType.bbox,
+    }
+    assert not recovered["b"].annotations
+    assert (tmp_path / "a.png").is_file() == save_images
+    assert (tmp_path / "b.png").is_file() == save_images
+
+
+def test_unsupported_only_scope_keeps_images_without_annotation_files(adapter, tmp_path):
+    adapter.export_items(
+        [Item("a", [Ann(AnnType.label)]), Item("b", [Ann(AnnType.points)])],
+        ["ignored"],
+        tmp_path,
+        save_images=True,
+    )
+    assert {path.name for path in tmp_path.iterdir()} == {MANIFEST, "a.png", "b.png"}
+    records, labels = read_records(tmp_path)
+    recovered = adapter.build_dataset(records, labels)
+    assert {item.id for item in recovered} == {"a", "b"}
+    assert all(not item.annotations for item in recovered)
 
 
 def test_full_width_masks_and_many_boxes(adapter, tmp_path):
@@ -335,15 +403,9 @@ def test_more_than_wire_capacity_segments_fails(adapter, tmp_path):
         adapter.export_items([Item("a", anns)], [f"c{i}" for i in range(33)], tmp_path)
 
 
-@pytest.mark.parametrize(
-    "ann",
-    [
-        Ann(AnnType.bbox, points=[0, 0, 1, 1], attributes={"rotation": 30}),
-        Ann(AnnType.label),
-    ],
-)
-def test_unrepresentable_shapes_fail(adapter, tmp_path, ann):
-    with pytest.raises(FormatError):
+def test_rotated_rectangles_still_fail(adapter, tmp_path):
+    ann = Ann(AnnType.bbox, points=[0, 0, 1, 1], attributes={"rotation": 30})
+    with pytest.raises(FormatError, match="rotated rectangles"):
         adapter.export_items([Item("a", [ann])], ["a"], tmp_path)
 
 

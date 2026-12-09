@@ -154,9 +154,7 @@ def export_items(
             if _is_dicom_tag(ann, labels):
                 continue
             if ann.type not in SUPPORTED_TYPES:
-                raise FormatError(
-                    f"{item.id}: unsupported annotation {ann.type.name}; export cancelled"
-                )
+                continue
             label = _name(ann, labels)
             if ann.type in SEGMENT_TYPES:
                 used_segments.add(label)
