@@ -73,6 +73,39 @@ class NativeChecks(unittest.TestCase):
             np.testing.assert_array_equal(masks["outer"], a)
             np.testing.assert_array_equal(masks["overlap"], b)
 
+    def test_unsupported_annotations_are_ignored(self):
+        items = [
+            dm.DatasetItem(
+                id="a",
+                media=self.make_image(),
+                annotations=[
+                    dm.Mask(image=np.ones((7, 11), bool), label=0),
+                    dm.Label(label=1),
+                    dm.Points([1, 2], label=1),
+                    dm.Bbox(1, 2, 3, 2, label=0),
+                ],
+            ),
+            dm.DatasetItem(
+                id="b", media=self.make_image(), annotations=[dm.Label(label=1)]
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            export_items(items, ["organ", "ignored"], root, save_images=True)
+            header, packed = read_mask(root / "a.mask.hdr")
+            self.assertEqual(header.bit_names, {0: "organ"})
+            self.assertTrue(packed.all())
+            self.assertFalse(read_mask(root / "b.mask.hdr")[1].any())
+            self.assertEqual((root / "b.bb").read_bytes(), b"")
+            self.assertTrue((root / "b.png").is_file())
+            records, labels = read_records(root)
+            recovered = {item.id: item for item in build_dataset(records, labels)}
+            self.assertEqual(
+                {ann.type for ann in recovered["a"].annotations},
+                {dm.AnnotationType.mask, dm.AnnotationType.bbox},
+            )
+            self.assertFalse(recovered["b"].annotations)
+
     def test_polygon_and_image(self):
         polygon = dm.Polygon([1, 1, 4, 1, 4, 4, 1, 4], label=0)
         with tempfile.TemporaryDirectory() as temp:
